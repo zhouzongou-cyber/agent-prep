@@ -1,0 +1,8 @@
+[
+  {"name": "mini-agent", "lang": "Python", "stars": 120, "tags": ["FastAPI", "RAG"]},
+  {"name": "old-demo", "lang": "python", "stars": 80, "tags": ["FastAPI"]},
+  {"name": "spring-mall", "lang": "Java", "stars": 300, "tags": ["FastAPI"]},
+  {"name": "rag-notes", "lang": "Python", "stars": 45},
+  {"name": "fastapi-lab", "lang": "Python", "stars": 60, "tags": ["FastAPI", "Redis"]},
+  {"name": "tiny-tool", "lang": "Python", "stars": 10, "tags": ["FastAPI"]}
+]
