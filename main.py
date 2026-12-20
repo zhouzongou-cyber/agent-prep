@@ -13,7 +13,7 @@ from db import init_db, save_job, get_all_jobs, search_jobs_by_skill, get_job_by
 app = FastAPI(title="AI 招聘助手后端")
 init_db()
 load_dotenv()
-
+from db import init_db, save_job, get_all_jobs, search_jobs_by_skill, get_job_by_id, delete_job
 # 1. 创建 FastAPI 应用实例
 app = FastAPI(title="AI 招聘助手后端")
 
@@ -98,26 +98,49 @@ agent_tools = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_job",
+            "description": "根据岗位 ID 删除数据库中的指定岗位记录",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "integer", "description": "要删除的岗位 ID"}
+                },
+                "required": ["job_id"],
+            },
+        },
+    },
 ]
+
+MAX_STEPS = 5  # 防止 Agent 陷入死循环的安全上限
 
 @app.post("/ask")
 def ask_agent(req: AskRequest):
     messages = [
-        {"role": "system", "content": "你是招聘数据库助手。涉及岗位查询时，请优先调用工具获取真实数据后再回答。"},
+        {
+            "role": "system",
+            "content": "你是招聘数据库助手。涉及岗位查询或删除时，请通过调用工具完成，可分多步执行。",
+        },
         {"role": "user", "content": req.question},
     ]
     tool_used = []
 
     try:
-        # 第一次请求：让大模型决定是否调用工具
-        first_resp = client.chat.completions.create(
-            model="deepseek-chat",
-            messages=messages,
-            tools=agent_tools,
-        )
-        msg = first_resp.choices[0].message
+        for _ in range(MAX_STEPS):
+            resp = client.chat.completions.create(
+                model="deepseek-chat",
+                messages=messages,
+                tools=agent_tools,
+            )
+            msg = resp.choices[0].message
 
-        if msg.tool_calls:
+            # 如果大模型不再要求调工具，说明推理结束，直接返回最终答案
+            if not msg.tool_calls:
+                return {"answer": msg.content, "tool_used": tool_used}
+
+            # 否则记录指令、执行所有工具，把结果塞回历史，进入下一轮循环
             messages.append(msg)
             for tool_call in msg.tool_calls:
                 func_name = tool_call.function.name
@@ -128,6 +151,9 @@ def ask_agent(req: AskRequest):
                     result = search_jobs_by_skill(**func_args)
                 elif func_name == "get_all_jobs":
                     result = get_all_jobs()
+                elif func_name == "delete_job":
+                    deleted = delete_job(**func_args)
+                    result = {"deleted": deleted, "job_id": func_args.get("job_id")}
                 else:
                     result = {"error": f"未知工具: {func_name}"}
 
@@ -139,19 +165,10 @@ def ask_agent(req: AskRequest):
                     }
                 )
 
-            # 第二次请求：结合工具结果生成最终回答
-            second_resp = client.chat.completions.create(
-                model="deepseek-chat",
-                messages=messages,
-                tools=agent_tools,
-            )
-            return {
-                "answer": second_resp.choices[0].message.content,
-                "tool_used": tool_used,
-            }
-
-        # 不需要调工具时，直接返回大模型回复
-        return {"answer": msg.content, "tool_used": tool_used}
+        # 超过最大步数还没结束，主动熔断
+        raise HTTPException(status_code=500, detail="Agent 思考步数超过上限，已强制终止")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Agent 执行失败: {e}")
 @app.post("/match-resume", response_model=MatchResult)

@@ -77,3 +77,9 @@ def get_job_by_id(job_id: int) -> dict | None:
             "role": row["role"],
             "skills": json.loads(row["skills"]),
         }
+def delete_job(job_id: int) -> bool:
+    """根据岗位 ID 删除记录，删除成功返回 True，不存在返回 False"""
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        conn.commit()
+        return cursor.rowcount > 0
