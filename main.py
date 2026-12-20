@@ -8,6 +8,8 @@ from db import init_db, save_job, get_all_jobs
 import json
 from db import init_db, save_job, get_all_jobs, search_jobs_by_skill
 # 创建 app 后立刻初始化表结构
+from pydantic import BaseModel, Field, ValidationError
+from db import init_db, save_job, get_all_jobs, search_jobs_by_skill, get_job_by_id
 app = FastAPI(title="AI 招聘助手后端")
 init_db()
 load_dotenv()
@@ -31,6 +33,15 @@ class JobInfo(BaseModel):
 class AskRequest(BaseModel):
     question: str
 # 3. 健康检查接口（后端标配，用来确认服务活着）
+class MatchRequest(BaseModel):
+    job_id: int
+    resume_text: str
+
+class MatchResult(BaseModel):
+    score: int = Field(ge=0, le=100, description="匹配度打分，0到100之间")
+    matched_skills: list[str]
+    missing_skills: list[str]
+    suggestions: list[str]
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
@@ -143,3 +154,39 @@ def ask_agent(req: AskRequest):
         return {"answer": msg.content, "tool_used": tool_used}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Agent 执行失败: {e}")
+@app.post("/match-resume", response_model=MatchResult)
+def match_resume(req: MatchRequest):
+    # 1. 先去数据库查这个岗位存不存在
+    job = get_job_by_id(req.job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"岗位 ID {req.job_id} 不存在")
+
+    # 2. 把岗位要求和用户简历一起喂给大模型做结构化评估
+    prompt = (
+        f"目标岗位：{job['company']} - {job['role']}\n"
+        f"岗位技能要求：{', '.join(job['skills'])}\n\n"
+        f"候选人简历：{req.resume_text}"
+    )
+
+    try:
+        response = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "你是资深技术面试官。请根据岗位要求评估候选人简历，严格返回 JSON，"
+                        "包含字段：score(0-100的整数), matched_skills(已具备的技能列表), "
+                        "missing_skills(欠缺的技能列表), suggestions(简短具体的简历改进建议，字符串列表)"
+                    ),
+                },
+                {"role": "user", "content": prompt},
+            ],
+            response_format={"type": "json_object"},
+        )
+        raw_json = response.choices[0].message.content
+        return MatchResult.model_validate_json(raw_json)
+    except ValidationError as e:
+        raise HTTPException(status_code=500, detail=f"打分结果校验失败: {e}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"调用大模型失败: {e}")
