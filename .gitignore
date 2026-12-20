@@ -1,5 +1,5 @@
 .venv/
 .env
 .vscode/
-git rm -r --cached __pycache__
+__pycache__/
 *.db
