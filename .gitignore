@@ -2,3 +2,4 @@
 .env
 .vscode/
 git rm -r --cached __pycache__
+*.db

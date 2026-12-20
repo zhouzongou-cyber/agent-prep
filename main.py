@@ -3,7 +3,12 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from openai import OpenAI
 from pydantic import BaseModel, ValidationError
+# 顶部新增导入
+from db import init_db, save_job, get_all_jobs
 
+# 创建 app 后立刻初始化表结构
+app = FastAPI(title="AI 招聘助手后端")
+init_db()
 load_dotenv()
 
 # 1. 创建 FastAPI 应用实例
@@ -43,9 +48,16 @@ def extract_jd(req: JDRequest):
             ],
             response_format={"type": "json_object"},
         )
+# 修改 extract_jd 里的这两行：
         raw_json = response.choices[0].message.content
-        return JobInfo.model_validate_json(raw_json)
+        job = JobInfo.model_validate_json(raw_json)
+        save_job(job.company, job.role, job.skills)
+        return job
     except ValidationError as e:
         raise HTTPException(status_code=500, detail=f"大模型返回格式校验失败: {e}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"调用大模型接口失败: {e}")
+# 文件末尾新增查询接口：
+@app.get("/jobs")
+def list_jobs():
+    return {"jobs": get_all_jobs()}
