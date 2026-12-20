@@ -5,7 +5,8 @@ from openai import OpenAI
 from pydantic import BaseModel, ValidationError
 # 顶部新增导入
 from db import init_db, save_job, get_all_jobs
-
+import json
+from db import init_db, save_job, get_all_jobs, search_jobs_by_skill
 # 创建 app 后立刻初始化表结构
 app = FastAPI(title="AI 招聘助手后端")
 init_db()
@@ -27,7 +28,8 @@ class JobInfo(BaseModel):
     company: str
     role: str
     skills: list[str]
-
+class AskRequest(BaseModel):
+    question: str
 # 3. 健康检查接口（后端标配，用来确认服务活着）
 @app.get("/health")
 def health_check():
@@ -61,3 +63,83 @@ def extract_jd(req: JDRequest):
 @app.get("/jobs")
 def list_jobs():
     return {"jobs": get_all_jobs()}
+# 给 Agent 看的工具说明书
+agent_tools = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_jobs_by_skill",
+            "description": "根据技能关键词（如 FastAPI、Python、Function Calling）从本地数据库查询匹配的岗位",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill": {"type": "string", "description": "要查询的技能关键词"}
+                },
+                "required": ["skill"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_all_jobs",
+            "description": "获取本地数据库中保存的所有岗位列表",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
+@app.post("/ask")
+def ask_agent(req: AskRequest):
+    messages = [
+        {"role": "system", "content": "你是招聘数据库助手。涉及岗位查询时，请优先调用工具获取真实数据后再回答。"},
+        {"role": "user", "content": req.question},
+    ]
+    tool_used = []
+
+    try:
+        # 第一次请求：让大模型决定是否调用工具
+        first_resp = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=messages,
+            tools=agent_tools,
+        )
+        msg = first_resp.choices[0].message
+
+        if msg.tool_calls:
+            messages.append(msg)
+            for tool_call in msg.tool_calls:
+                func_name = tool_call.function.name
+                func_args = json.loads(tool_call.function.arguments)
+                tool_used.append({"tool": func_name, "args": func_args})
+
+                if func_name == "search_jobs_by_skill":
+                    result = search_jobs_by_skill(**func_args)
+                elif func_name == "get_all_jobs":
+                    result = get_all_jobs()
+                else:
+                    result = {"error": f"未知工具: {func_name}"}
+
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": json.dumps(result, ensure_ascii=False),
+                    }
+                )
+
+            # 第二次请求：结合工具结果生成最终回答
+            second_resp = client.chat.completions.create(
+                model="deepseek-chat",
+                messages=messages,
+                tools=agent_tools,
+            )
+            return {
+                "answer": second_resp.choices[0].message.content,
+                "tool_used": tool_used,
+            }
+
+        # 不需要调工具时，直接返回大模型回复
+        return {"answer": msg.content, "tool_used": tool_used}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Agent 执行失败: {e}")

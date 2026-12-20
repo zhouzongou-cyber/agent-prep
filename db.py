@@ -44,3 +44,20 @@ def get_all_jobs() -> list[dict]:
             }
             for row in rows
         ]
+def search_jobs_by_skill(skill: str) -> list[dict]:
+    """根据技能关键词（不区分大小写）从数据库筛选岗位"""
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, company, role, skills FROM jobs WHERE LOWER(skills) LIKE ? ORDER BY id DESC",
+            (f"%{skill.lower()}%",),
+        ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "company": row["company"],
+                "role": row["role"],
+                "skills": json.loads(row["skills"]),
+            }
+            for row in rows
+        ]
